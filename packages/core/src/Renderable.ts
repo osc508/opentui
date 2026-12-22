@@ -2298,6 +2298,12 @@ export abstract class Renderable extends BaseRenderable {
     this.parent = null
   }
 
+  /** Whether the renderable handles mouse events of this type, or any mouse events if none is given. */
+  public hasMouseHandler(type?: MouseEventType): boolean {
+    if (type) return Boolean(this._mouseListeners[type])
+    return Boolean(this._mouseListener) || Object.keys(this._mouseListeners).length > 0
+  }
+
   public processMouseEvent(event: MouseEvent): void {
     ;(event as { currentTarget: Renderable | null }).currentTarget = this
     this._mouseListener?.call(this, event)

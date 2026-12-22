@@ -2314,6 +2314,51 @@ test("a batch whose DA1 reply never comes ends at its backstop; only an unexcuse
   }
 })
 
+test("fenceTerminal resolves once the terminal answered everything before it, or didn't in time", async () => {
+  const t = await createBatchRenderer()
+  try {
+    t.send(DA1_REPLY + DA1_REPLY)
+    await t.written()
+    const seen: string[] = []
+    t.renderer.prependInputHandler((sequence) => (seen.push(sequence), sequence.startsWith("\x1b[?2508;")))
+    const answered = t.renderer.fenceTerminal("\x1b[?2508$p")
+    expect(await t.written()).toBe("\x1b[?2508$p\x1b[c")
+    t.send("\x1b[?2508;2$y" + DA1_REPLY)
+    expect(await answered).toBe(true)
+    expect(seen).toEqual(["\x1b[?2508;2$y"])
+
+    const missed = t.renderer.fenceTerminal()
+    expect(await t.written()).toBe("\x1b[c")
+    t.clock.advance(5000)
+    expect(await missed).toBe(false)
+
+    // The miss switched to clock mode, where no DA1 is sent.
+    const clocked = t.renderer.fenceTerminal("query")
+    expect(await t.written()).toBe("query")
+    t.clock.advance(1000)
+    expect(await clocked).toBe(false)
+  } finally {
+    t.renderer.destroy()
+  }
+  expect(await t.renderer.fenceTerminal()).toBe(false)
+})
+
+test("writeToTerminal keeps its order and settles after destroy, and only a TTY is a terminal", async () => {
+  const t = await createBatchRenderer()
+  try {
+    await t.written()
+    void t.renderer.writeToTerminal("one")
+    await t.renderer.writeToTerminal(new TextEncoder().encode("two"))
+    expect(await t.written()).toBe("onetwo")
+    expect(t.renderer.isTerminal).toBe(Boolean(t.stdout.isTTY))
+    expect(currentRenderer.isTerminal).toBe(false)
+  } finally {
+    t.renderer.destroy()
+  }
+  expect(t.renderer.isTerminal).toBe(false)
+  await t.renderer.writeToTerminal("after")
+})
+
 test("reply batches follow an independent model under random replies, pastes, resizes, suspensions and time", async () => {
   type Batch = { kind: string; deadline: number | null; excused: boolean }
   const ops = ["resize", "da1", "pastedDa1", "pixel", "advance", "suspend"] as const

@@ -180,6 +180,17 @@ The renderer exposes several terminal and application services. Their canonical 
 - [Environment variables](/docs/reference/env-vars) lists runtime configuration.
 - [Custom renderables](/docs/extend/custom-renderables) covers frame hooks and custom output.
 
+## Speak a terminal protocol
+
+A protocol that OpenTUI does not implement can share the terminal with the renderer:
+
+- `renderer.isTerminal` tells whether the renderer draws to a TTY, rather than to memory or another stream.
+- `renderer.writeToTerminal(data)` queues escape sequences in order with frames. Its promise resolves once they are queued.
+- `renderer.fenceTerminal(query)` writes a query and a device attributes request. Its promise resolves to `true` once the
+  terminal has answered both, or to `false` when it did not answer in time.
+
+Read the replies with `renderer.prependInputHandler()`.
+
 ## Next
 
 Read [Renderables](/docs/core-concepts/renderables) to add UI nodes.

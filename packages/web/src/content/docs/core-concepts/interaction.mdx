@@ -34,6 +34,9 @@ OpenTUI does not synthesize a `click` event. A click produces `down` and `up`. A
 Mouse handlers receive these raw pairs. Text selection also counts repeated left-button downs, but `MouseEvent` has no
 click-count field.
 
+`renderer.click(x, y)` sends such a pair for the left button at a cell, whether or not mouse input is enabled. Use it for
+assistive technology and automation. `renderable.hasMouseHandler(type?)` tells which renderables react to the mouse.
+
 `MouseButton.LEFT`, `MIDDLE`, and `RIGHT` are `0`, `1`, and `2`. For wheel input, read `event.scroll.direction` and `event.scroll.delta` instead of `event.button`.
 
 Each `MouseEvent` also contains these fields:

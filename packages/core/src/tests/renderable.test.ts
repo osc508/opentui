@@ -1033,6 +1033,19 @@ describe("Renderable - Events", () => {
     ),
   )
 
+  test("hasMouseHandler says which mouse events are handled", () => {
+    const node = new TestRenderable(testRenderer, {})
+    expect(node.hasMouseHandler()).toBe(false)
+    node.onMouseUp = () => {}
+    expect([node.hasMouseHandler(), node.hasMouseHandler("up"), node.hasMouseHandler("down")]).toEqual([
+      true,
+      true,
+      false,
+    ])
+    node.onMouseUp = undefined
+    expect(node.hasMouseHandler()).toBe(false)
+  })
+
   test.each(listenerCases)("%s: %s, then %s", async (event, add, remove) => {
     const root = testRenderer.root
     const sizer =
