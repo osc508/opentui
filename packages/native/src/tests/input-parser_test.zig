@@ -1357,6 +1357,30 @@ test "input parser times out partial units unless they may be mouse reports, Kit
     try expectGot("", &.{frag("\x1bO")}, try harness.wait(0));
 }
 
+test "input parser waits a second inside OSC 508, so a pause doesn't type the rest" {
+    var harness = try Harness.create();
+    defer harness.deinit();
+    // A text action that pauses longer than the key timeout is still one reply.
+    _ = try harness.feed("\x1b]508;t=action:no");
+    try testing.expectEqual(harness.now + ip.semantic_tree_timeout_ns, harness.parser.deadlineNs().?);
+    try expectGot("", &.{}, try harness.wait(500));
+    try expectGot("", &.{reply("\x1b]508;t=action:node=2:do=set_value;eA\x1b\\")}, try harness.feed("de=2:do=set_value;eA\x1b\\"));
+    // Before its prefix is complete, the introducer may be Alt+], so the key timeout applies.
+    _ = try harness.feed("\x1b]50");
+    try testing.expectEqual(harness.now + ip.timeout_ns, harness.parser.deadlineNs().?);
+    // A message that never ends is cut short after a second of silence.
+    harness.parser.reset(false);
+    _ = try harness.feed("\x1b]508;t=action");
+    try expectGot("", &.{}, try harness.wait(999));
+    try expectGot("", &.{frag("\x1b]508;t=action")}, try harness.wait(1));
+    // An overlong one is discarded to its terminator across pauses, and typing after it is typed.
+    _ = try harness.feed("\x1b]508;t=action;" ++ utils.repeat(u8, "A", ip.unit_bytes_max));
+    try expectGot("", &.{}, try harness.wait(500));
+    try expectGot("", &.{}, try harness.feed("AAAA"));
+    try expectGot("", &.{}, try harness.wait(500));
+    try expectGot("", &.{ch('q')}, try harness.feed("A\x1b\\q"));
+}
+
 test "input parser types no reply byte at any cut or pause while a sentinel is out" {
     // Confirmed Kitty too: its lone Escape is a key at once instead of at the timeout.
     for ([_]ip.Expectations{
