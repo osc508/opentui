@@ -56,6 +56,18 @@ const buildAll = args.includes("--all") // Build for all platforms
 const gpaSafeStats = args.includes("--gpa-safe-stats")
 const skipZig = args.includes("--skip-zig")
 const skipSymbols = args.includes("--skip-symbols")
+// Points the library at the native package built here, rather than the published one, so a checkout that uses the
+// library from dist (through a file: dependency) also runs the native changes made here.
+const useLocalNative = args.includes("--local-native")
+
+function localNative(): Record<string, string> {
+  if (!useLocalNative) return {}
+  const { platform, arch, abi } = getHostVariant()
+  const name = `${packageJson.name}-${platform}-${arch}${abi ? `-${abi}` : ""}`
+  if (!existsSync(join(rootDir, "node_modules", name, "package.json")))
+    throw new Error(`--local-native: build ${name} first with --native`)
+  return { [name]: `file:../node_modules/${name}` }
+}
 
 const getHostVariant = (): Variant => {
   const hostVariant = variants.find((variant) => variant.platform === process.platform && variant.arch === process.arch)
@@ -635,6 +647,7 @@ if (buildLib) {
         optionalDependencies: {
           ...packageJson.optionalDependencies,
           ...optionalDeps,
+          ...localNative(),
         },
       },
       null,

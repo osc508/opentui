@@ -7,6 +7,9 @@ const isControl = @import("utf8.zig").isControl;
 const isScalar = @import("utf8.zig").isScalar;
 
 pub const timeout_ns: u64 = 20 * std.time.ns_per_ms;
+/// How long an OSC 508 message from the terminal may pause before it is cut short. Its prefix rules out a key,
+/// and a pause inside it, such as on a slow ssh link, would otherwise type the rest into the program.
+pub const semantic_tree_timeout_ns: u64 = std.time.ns_per_s;
 pub const unit_bytes_max: u16 = 4096;
 pub const sequence_bytes_max: u16 = 256;
 /// The longest reply prefix a held string checks: OSC `7501;`.
@@ -217,8 +220,9 @@ const State = union(enum) {
     /// begins like a reply, or a bare introducer that timed out or was recovered; it continues
     /// only while it matches a reply prefix. `recovered` as for `csi`.
     string: struct { kind: Protocol, escaped: bool, deferred: bool = false, recovered: bool = false },
-    /// `osc`: BEL also ends the discarded string, as it ends only OSC.
-    discard: struct { string: bool, escaped: bool, osc: bool },
+    /// `osc`: BEL also ends the discarded string, as it ends only OSC. `semantic_tree`: the discarded string
+    /// is an OSC 508 message, so its rest waits as long as the message would have.
+    discard: struct { string: bool, escaped: bool, osc: bool, semantic_tree: bool = false },
     paste: struct { matched: u3 },
 };
 
@@ -286,6 +290,11 @@ pub const InputParser = struct {
             .string => |string| string.recovered and string.deferred and !self.expect.sentinel,
             else => false,
         }) self.since_ns else null;
+        switch (self.state) {
+            .string => |string| if (string.kind == .osc and self.semanticTree()) return self.since_ns +| semantic_tree_timeout_ns,
+            .discard => |discard| if (discard.semantic_tree) return self.since_ns +| semantic_tree_timeout_ns,
+            else => {},
+        }
         const waits = switch (self.state) {
             // A UTF-8 lead byte's continuation bytes must follow, so no pause cuts a scalar short.
             // Opt-in 8-bit Meta (urxvt meta8, rxvt --meta8, Eterm -8, iTerm2 Option as Meta) is read
@@ -643,11 +652,11 @@ pub const InputParser = struct {
                 self.append(b);
                 self.state = .{ .string = .{ .kind = kind, .escaped = true } };
             } else {
-                self.state = .{ .discard = .{ .string = true, .escaped = true, .osc = kind == .osc } };
+                self.state = .{ .discard = .{ .string = true, .escaped = true, .osc = kind == .osc, .semantic_tree = kind == .osc and self.semanticTree() } };
                 self.discarded_count +|= 1;
             }
         } else if (self.unit_len >= unit_bytes_max) {
-            self.state = .{ .discard = .{ .string = true, .escaped = false, .osc = kind == .osc } };
+            self.state = .{ .discard = .{ .string = true, .escaped = false, .osc = kind == .osc, .semantic_tree = kind == .osc and self.semanticTree() } };
             self.discarded_count +|= 1;
         } else self.append(b);
         return null;
@@ -671,7 +680,7 @@ pub const InputParser = struct {
         if (b == BEL and discard.osc) {
             self.state = .ground;
         } else if (b == ESC) {
-            self.state = .{ .discard = .{ .string = true, .escaped = true, .osc = discard.osc } };
+            self.state = .{ .discard = .{ .string = true, .escaped = true, .osc = discard.osc, .semantic_tree = discard.semantic_tree } };
         }
         return null;
     }
@@ -870,6 +879,11 @@ pub const InputParser = struct {
             else
                 false,
         };
+    }
+
+    /// Whether the pending string is an OSC 508 message from the terminal (a demand's text action, for example).
+    fn semanticTree(self: *const InputParser) bool {
+        return self.unit_len >= 6 and std.mem.eql(u8, self.unit[1..6], "]508;");
     }
 
     /// Whether a string, or its discarded overflow, begins like a reply to a query the host sends.

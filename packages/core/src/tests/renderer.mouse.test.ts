@@ -373,6 +373,32 @@ describe("renderer handleMouseData", () => {
     }
   })
 
+  test("click() presses and releases at a cell, with or without mouse reporting", async () => {
+    try {
+      const target = new TestRenderable(renderer, {
+        id: "target",
+        position: "absolute",
+        left: 2,
+        top: 3,
+        width: 6,
+        height: 4,
+      })
+      const events: string[] = []
+      target.onMouseDown = (event) => void events.push(`down ${event.x},${event.y}`)
+      target.onMouseUp = (event) => void events.push(`up ${event.x},${event.y}`)
+      renderer.root.add(target)
+      await renderOnce()
+
+      renderer.click(3, 4)
+      renderer.useMouse = false
+      renderer.click(4, 5)
+      renderer.click(30, 10)
+      expect(events).toEqual(["down 3,4", "up 3,4", "down 4,5", "up 4,5"])
+    } finally {
+      renderer.destroy()
+    }
+  })
+
   test("moving off a renderable emits out without a new target", async () => {
     try {
       const target = new TestRenderable(renderer, {

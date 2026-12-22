@@ -869,6 +869,8 @@ const KITTY_FLAGS_ALL = nativeConstants.OT_KITTY_KEYBOARD_ALL
 const NATIVE_PALETTE_QUERY_SIZE = 16
 // The one reply clock: a peer that never answers DA1 gives no event that ends its batch.
 const REPLY_BACKSTOP_MS = 5000
+// How long a fence waits for answers in clock mode, where no DA1 reply can end it.
+const CLOCK_MODE_FENCE_MS = 1000
 // Bounds the queries that a terminal ignoring CSI 14 t leaves unanswered.
 const PIXEL_QUERIES_MAX = 4
 const DA1_REPLY = /^\x1b\[\?[\d;]*c$/
@@ -879,8 +881,10 @@ const KITTY_KEYBOARD_REPLY = /^\x1b\[\?\d+u$/
  * the DA1 reply ends the batch. A batch whose reply never comes ends at its backstop.
  */
 interface ReplyBatch {
-  kind: "startup" | "pixel" | "theme" | "palette"
+  kind: "startup" | "pixel" | "theme" | "palette" | "fence"
   backstop: TimerHandle | null
+  // Ended by its backstop rather than its DA1 reply.
+  missed?: boolean
   // A suspension or a paste may have taken its DA1 reply, so its backstop is no miss.
   excused: boolean
   end?: () => void
@@ -1142,6 +1146,7 @@ export class CliRenderer extends EventEmitter implements RenderContext {
   }
   public stdin: NodeJS.ReadStream
   private stdout: NodeJS.WriteStream
+  private memoryOutput = false
   private exitOnCtrlC: boolean
   private exitSignals: NodeJS.Signals[]
   private _exitListenersAdded: boolean = false
@@ -1494,6 +1499,7 @@ export class CliRenderer extends EventEmitter implements RenderContext {
     const transportCode = KITTY_IMAGE_TRANSPORTS.indexOf(this.kittyTransportMode)
     if (transportCode < 0) throw new TypeError("Invalid kittyImageTransport")
     const useMemoryBufferedOutput = config.bufferedOutput === "memory"
+    this.memoryOutput = useMemoryBufferedOutput
     if (config.nativeSession) {
       if (useMemoryBufferedOutput) throw new Error("nativeSession does not support memory buffered output")
       if (!config.nativeSession.usesOutput(stdout)) throw new Error("nativeSession must use the renderer stdout")
@@ -2080,6 +2086,75 @@ export class CliRenderer extends EventEmitter implements RenderContext {
 
   public get useMouse(): boolean {
     return this._useMouse
+  }
+
+  /** Whether the renderer draws to a real terminal, rather than to memory or a stream that isn't a TTY. */
+  public get isTerminal(): boolean {
+    return !this._isDestroyed && this.stdout.isTTY === true && this.nativeSession.open && !this.memoryOutput
+  }
+
+  private terminalWrites: Promise<void> = Promise.resolve()
+
+  /**
+   * Writes bytes to the terminal in order with frames and everything else the renderer sends, such as a
+   * protocol's escape sequences. Writes wait for each other, and for the output queue to drain when it's
+   * full. Resolves once the bytes are queued, or at once if the renderer is gone.
+   */
+  public writeToTerminal(data: string | Uint8Array): Promise<void> {
+    const bytes = typeof data === "string" ? this.lib.encoder.encode(data) : data
+    const write = async () => {
+      while (!this._isDestroyed && this.nativeSession.open && !this.nativeSession.write(bytes))
+        await this.nativeSession.idle()
+    }
+    this.terminalWrites = this.terminalWrites.then(write, write)
+    return this.terminalWrites
+  }
+
+  /**
+   * Writes a query, which may be empty, followed by a device attributes request (DA1), and resolves once the terminal
+   * has answered the DA1: true, or false if it didn't answer in time or the renderer has no use for a DA1 of its own.
+   * Terminals answer in order, so every answer to the query has reached the input handlers by then. This is the fence
+   * a protocol uses to tell "no" from "not yet" and to read the terminal's last replies, without the renderer taking
+   * the DA1 answer for one of its own queries, or a protocol taking one of the renderer's.
+   */
+  public fenceTerminal(query: string = ""): Promise<boolean> {
+    if (this._isDestroyed || !this.nativeSession.open || this._controlState === RendererControlState.EXPLICIT_SUSPENDED)
+      return Promise.resolve(false)
+    if (!this.replySentinel) {
+      // Clock mode: DA1 replies aren't routed, so the backstop is the only answer.
+      void this.writeToTerminal(query)
+      return new Promise((resolve) => this.clock.setTimeout(() => resolve(false), CLOCK_MODE_FENCE_MS))
+    }
+    return new Promise((resolve) => {
+      const batch: ReplyBatch = this.admitReplyBatch("fence", () => resolve(!batch.missed))
+      void this.writeToTerminal(query + "\x1b[c")
+    })
+  }
+
+  /**
+   * Clicks at a cell, as a left press and release from the terminal would, so focus, hover, selection and
+   * handlers all see it. For assistive technology and automation that act on what the user sees. Works
+   * whether or not mouse reporting is on.
+   */
+  public click(
+    x: number,
+    y: number,
+    modifiers: RawMouseEvent["modifiers"] = { shift: false, alt: false, ctrl: false },
+  ): void {
+    if (this._isDestroyed) return
+    for (const type of ["down", "up"] as const) {
+      // Mouse input arrives in terminal rows, which start above the renderer in split-footer mode.
+      const event: RawMouseEvent = {
+        type,
+        button: MouseButton.LEFT,
+        x,
+        y: this._splitHeight > 0 ? y + this.renderOffset : y,
+        modifiers,
+      }
+      this.processSingleMouseEvent(event)
+      if (this._isDestroyed) return
+    }
+    this.requestRender()
   }
 
   public set useMouse(useMouse: boolean) {
@@ -3691,6 +3766,7 @@ export class CliRenderer extends EventEmitter implements RenderContext {
         // Clock mode: later Kitty keyboard pushes send no query either.
         if (this.nativeSession.open) this.nativeSession.control({ kind: "end-reply-sentinel" })
       }
+      batch.missed = true
       this.endReplyBatch(batch)
     }, REPLY_BACKSTOP_MS)
   }
